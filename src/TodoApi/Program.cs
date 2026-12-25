@@ -24,6 +24,7 @@ await using (var scope = app.Services.CreateAsyncScope())
     await scope.ServiceProvider.GetRequiredService<TodoDb>().Database.MigrateAsync();
 
 app.MapTodos();
+app.MapPeople();
 app.MapGet("/health", () => "ok");
 
 // SERVICE_SOURCE is set by the orchestrator, so the UI can show which build is answering.

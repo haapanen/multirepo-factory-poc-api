@@ -6,7 +6,8 @@ and holds the end-to-end tests.
 Run `./check` before calling a change done. CI runs the same script, and it must pass to merge. Do not weaken
 or remove a test to make it pass; if a test is wrong, say so and explain why.
 
-- `src/TodoApi/TodoEndpoints.cs` holds the endpoints, `Todo.cs` the model and `DbContext`.
+- `src/TodoApi/TodoEndpoints.cs` and `PersonEndpoints.cs` hold the endpoints, `Todo.cs` and `Person.cs` the
+  model. `Todo.cs` also has the `DbContext`.
 - `tests/TodoApi.Tests` runs the real API against a throwaway Postgres container, so Docker must be running.
 - After changing the model, add a migration (see README.md). Migrations run at startup. Never edit one that is
   already on main.

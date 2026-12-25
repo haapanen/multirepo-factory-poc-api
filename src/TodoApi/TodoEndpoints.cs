@@ -1,11 +1,14 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace TodoApi;
 
 public record CreateTodo(string? Title, DateOnly? DueDate);
 
 public record UpdateTodo(string? Title, bool Completed);
+
+public record AssignTodo(int? PersonId);
 
 public static class TodoEndpoints
 {
@@ -73,11 +76,37 @@ public static class TodoEndpoints
                 ? TypedResults.NoContent()
                 : TypedResults.NotFound());
 
+        // The foreign key checks the person, so that one deleted at the same moment is also a 400. An unknown
+        // todo updates no row and so never reaches that check: it is a 404 whoever the person is.
+        todos.MapPost("/{id:int}/assign", async Task<Results<NoContent, NotFound, ValidationProblem>> (int id, AssignTodo input, TodoDb db) =>
+        {
+            if (input.PersonId is not { } personId) return PersonProblem("A person is required.");
+            try
+            {
+                return await db.Todos.Where(t => t.Id == id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.AssigneeId, personId)) > 0
+                    ? TypedResults.NoContent()
+                    : TypedResults.NotFound();
+            }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+            {
+                return PersonProblem("There is no such person.");
+            }
+        });
+
+        todos.MapPost("/{id:int}/unassign", async Task<Results<NoContent, NotFound>> (int id, TodoDb db) =>
+            await db.Todos.Where(t => t.Id == id).ExecuteUpdateAsync(s => s.SetProperty(t => t.AssigneeId, (int?)null)) > 0
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound());
+
         todos.MapDelete("/{id:int}", async Task<Results<NoContent, NotFound>> (int id, TodoDb db) =>
             await db.Todos.Where(t => t.Id == id).ExecuteDeleteAsync() > 0
                 ? TypedResults.NoContent()
                 : TypedResults.NotFound());
     }
+
+    private static ValidationProblem PersonProblem(string message) =>
+        TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["personId"] = [message] });
 
     private static bool TryGetTitle(string? input, out string title, out ValidationProblem problem)
     {
