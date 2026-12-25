@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace TodoApi;
 
-public record CreateTodo(string? Title);
+public record CreateTodo(string? Title, DateOnly? DueDate);
 
 public record UpdateTodo(string? Title, bool Completed);
 
@@ -28,7 +28,7 @@ public static class TodoEndpoints
         {
             if (!TryGetTitle(input.Title, out var title, out var problem)) return problem;
 
-            var todo = new Todo { Title = title, CreatedAt = DateTimeOffset.UtcNow };
+            var todo = new Todo { Title = title, CreatedAt = DateTimeOffset.UtcNow, DueDate = input.DueDate };
             db.Todos.Add(todo);
             await db.SaveChangesAsync();
             return TypedResults.Created($"/api/todos/{todo.Id}", todo);

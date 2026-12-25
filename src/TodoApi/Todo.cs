@@ -9,6 +9,7 @@ public class Todo
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? ArchivedAt { get; set; }
+    public DateOnly? DueDate { get; set; }
 }
 
 public class TodoDb(DbContextOptions<TodoDb> options) : DbContext(options)

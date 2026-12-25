@@ -26,6 +26,62 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         Assert.Equal(JsonValueKind.String, json.GetProperty("createdAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, json.GetProperty("completedAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, json.GetProperty("archivedAt").ValueKind);
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("dueDate").ValueKind);
+    }
+
+    [Fact]
+    public async Task Due_date_is_returned_as_it_was_sent()
+    {
+        const string dueDate = "2020-02-29"; // Past dates are allowed.
+        var response = await _api.PostAsJsonAsync("/api/todos", new { title = "due", dueDate }, Ct);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var created = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        var id = created.GetProperty("id").GetInt32();
+
+        var got = await _api.GetFromJsonAsync<JsonElement>($"/api/todos/{id}", Ct);
+        var list = await _api.GetFromJsonAsync<JsonElement>("/api/todos", Ct);
+        var listed = list.EnumerateArray().Single(t => t.GetProperty("id").GetInt32() == id);
+
+        Assert.Equal(dueDate, created.GetProperty("dueDate").GetString());
+        Assert.Equal(dueDate, got.GetProperty("dueDate").GetString());
+        Assert.Equal(dueDate, listed.GetProperty("dueDate").GetString());
+    }
+
+    [Fact]
+    public async Task Due_date_can_be_null()
+    {
+        var response = await _api.PostAsJsonAsync("/api/todos", new { title = "no due date", dueDate = (string?)null }, Ct);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("dueDate").ValueKind);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("2026-02-30")]
+    [InlineData("2026-02-03T00:00:00")]
+    [InlineData("2026-02-03T00:00:00Z")]
+    public async Task An_invalid_due_date_is_rejected_and_creates_nothing(string dueDate)
+    {
+        var title = $"invalid {Guid.NewGuid()}";
+        var response = await _api.PostAsJsonAsync("/api/todos", new { title, dueDate }, Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.DoesNotContain(await List(archived: false), t => t.Title == title);
+    }
+
+    [Fact]
+    public async Task Completing_archiving_and_reopening_keep_the_due_date()
+    {
+        var dueDate = new DateOnly(2026, 2, 3);
+        var todo = await Read(await _api.PostAsJsonAsync("/api/todos", new { title = "due", dueDate }, Ct));
+
+        Assert.Equal(dueDate, (await Update(todo, completed: true)).DueDate);
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(todo.Id));
+        Assert.Equal(dueDate, (await Get(todo.Id)).DueDate);
+        Assert.Equal(dueDate, (await Update(todo, completed: false)).DueDate);
+        Assert.Equal(dueDate, (await Get(todo.Id)).DueDate);
     }
 
     [Fact]
