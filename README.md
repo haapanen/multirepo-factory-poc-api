@@ -1,7 +1,7 @@
-# multirepo-poc-api
+# multirepo-factory-poc-api
 
 Todo CRUD API: ASP.NET Core minimal API, EF Core and Postgres. Normally started by
-[multirepo-poc-orchestrator](https://github.com/haapanen/multirepo-poc-orchestrator).
+[multirepo-factory-poc-orchestrator](https://github.com/haapanen/multirepo-factory-poc-orchestrator).
 
 | Endpoint | |
 |---|---|
