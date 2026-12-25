@@ -47,16 +47,31 @@ public static class TodoEndpoints
         });
 
         // Used by the background service. Archiving something still open is a conflict: the user may
-        // have reopened the todo after the service listed it.
+        // have reopened the todo after the service listed it. So is archiving a pinned todo. The check and
+        // the write are one update, so that a todo pinned at the same moment is never archived.
         todos.MapPost("/{id:int}/archive", async Task<Results<NoContent, NotFound, Conflict>> (int id, TodoDb db) =>
         {
-            if (await db.Todos.FindAsync(id) is not { } todo) return TypedResults.NotFound();
-            if (todo.CompletedAt is null) return TypedResults.Conflict();
+            var now = DateTimeOffset.UtcNow;
+            var archived = await db.Todos
+                .Where(t => t.Id == id && t.CompletedAt != null && !t.Pinned)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.ArchivedAt, t => t.ArchivedAt ?? now));
+            if (archived > 0) return TypedResults.NoContent();
 
-            todo.ArchivedAt ??= DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync();
-            return TypedResults.NoContent();
+            return await db.Todos.AnyAsync(t => t.Id == id) ? TypedResults.Conflict() : TypedResults.NotFound();
         });
+
+        // A pinned todo is never archived, so pinning an archived one brings it back to the active list.
+        todos.MapPost("/{id:int}/pin", async Task<Results<NoContent, NotFound>> (int id, TodoDb db) =>
+            await db.Todos.Where(t => t.Id == id).ExecuteUpdateAsync(s => s
+                .SetProperty(t => t.Pinned, true)
+                .SetProperty(t => t.ArchivedAt, (DateTimeOffset?)null)) > 0
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound());
+
+        todos.MapPost("/{id:int}/unpin", async Task<Results<NoContent, NotFound>> (int id, TodoDb db) =>
+            await db.Todos.Where(t => t.Id == id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Pinned, false)) > 0
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound());
 
         todos.MapDelete("/{id:int}", async Task<Results<NoContent, NotFound>> (int id, TodoDb db) =>
             await db.Todos.Where(t => t.Id == id).ExecuteDeleteAsync() > 0

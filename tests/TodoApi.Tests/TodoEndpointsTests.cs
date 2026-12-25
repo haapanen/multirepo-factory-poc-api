@@ -27,6 +27,7 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         Assert.Equal(JsonValueKind.Null, json.GetProperty("completedAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, json.GetProperty("archivedAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, json.GetProperty("dueDate").ValueKind);
+        Assert.Equal(JsonValueKind.False, json.GetProperty("pinned").ValueKind);
     }
 
     [Fact]
@@ -148,6 +149,96 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Archiving_again_keeps_the_first_archive_time()
+    {
+        var todo = await Update(await Create(), completed: true);
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(todo.Id));
+        var first = (await Get(todo.Id)).ArchivedAt;
+
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(todo.Id));
+
+        Assert.NotNull(first);
+        Assert.Equal(first, (await Get(todo.Id)).ArchivedAt);
+    }
+
+    [Fact]
+    public async Task Pinning_and_unpinning_show_in_get_and_list_and_can_be_repeated()
+    {
+        var todo = await Create();
+
+        foreach (var pinned in new[] { true, true, false, false })
+        {
+            Assert.Equal(HttpStatusCode.NoContent, pinned ? await Pin(todo.Id) : await Unpin(todo.Id));
+            Assert.Equal(pinned, (await Get(todo.Id)).Pinned);
+            Assert.Equal(pinned, (await List(archived: false)).Single(t => t.Id == todo.Id).Pinned);
+        }
+    }
+
+    [Fact]
+    public async Task A_pinned_todo_cannot_be_archived_until_it_is_unpinned()
+    {
+        var todo = await Update(await Create(), completed: true);
+        Assert.Equal(HttpStatusCode.NoContent, await Pin(todo.Id));
+
+        Assert.Equal(HttpStatusCode.Conflict, await Archive(todo.Id));
+        Assert.Null((await Get(todo.Id)).ArchivedAt);
+        Assert.Contains(await List(archived: false), t => t.Id == todo.Id);
+
+        Assert.Equal(HttpStatusCode.NoContent, await Unpin(todo.Id));
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(todo.Id));
+        Assert.Contains(await List(archived: true), t => t.Id == todo.Id);
+    }
+
+    [Fact]
+    public async Task Pinning_an_archived_todo_returns_it_to_the_active_list()
+    {
+        var todo = await Update(await Create(), completed: true);
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(todo.Id));
+        var archived = await Get(todo.Id);
+        Assert.NotNull(archived.ArchivedAt);
+
+        Assert.Equal(HttpStatusCode.NoContent, await Pin(todo.Id));
+
+        var pinned = (await List(archived: false)).Single(t => t.Id == todo.Id);
+        Assert.True(pinned.Pinned);
+        Assert.Null(pinned.ArchivedAt);
+        Assert.NotNull(pinned.CompletedAt);
+        Assert.Equal(archived.CompletedAt, pinned.CompletedAt);
+    }
+
+    [Fact]
+    public async Task Pinning_and_archiving_at_the_same_time_never_leaves_a_todo_both()
+    {
+        for (var i = 0; i < 20; i++)
+        {
+            var todo = await Update(await Create(), completed: true);
+
+            var archive = Archive(todo.Id);
+            var pin = Pin(todo.Id);
+
+            // Either may win, but the todo always ends up pinned and active.
+            Assert.Contains(await archive, new[] { HttpStatusCode.NoContent, HttpStatusCode.Conflict });
+            Assert.Equal(HttpStatusCode.NoContent, await pin);
+            var after = await Get(todo.Id);
+            Assert.True(after.Pinned);
+            Assert.Null(after.ArchivedAt);
+        }
+    }
+
+    [Fact]
+    public async Task Completing_and_reopening_keep_the_pin()
+    {
+        var todo = await Create();
+        Assert.Equal(HttpStatusCode.NoContent, await Pin(todo.Id));
+
+        foreach (var completed in new[] { true, false })
+        {
+            Assert.True((await Update(todo, completed)).Pinned);
+            Assert.True((await Get(todo.Id)).Pinned);
+        }
+    }
+
+    [Fact]
     public async Task Delete_removes_the_todo()
     {
         var todo = await Create();
@@ -163,6 +254,8 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         Assert.Equal(HttpStatusCode.NotFound, (await _api.GetAsync(url, Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await _api.DeleteAsync(url, Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, await Archive(int.MaxValue));
+        Assert.Equal(HttpStatusCode.NotFound, await Pin(int.MaxValue));
+        Assert.Equal(HttpStatusCode.NotFound, await Unpin(int.MaxValue));
         var update = await _api.PutAsJsonAsync(url, new { title = "x", completed = false }, Ct);
         Assert.Equal(HttpStatusCode.NotFound, update.StatusCode);
     }
@@ -175,6 +268,12 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 
     private async Task<HttpStatusCode> Archive(int id) =>
         (await _api.PostAsync($"/api/todos/{id}/archive", null, Ct)).StatusCode;
+
+    private async Task<HttpStatusCode> Pin(int id) =>
+        (await _api.PostAsync($"/api/todos/{id}/pin", null, Ct)).StatusCode;
+
+    private async Task<HttpStatusCode> Unpin(int id) =>
+        (await _api.PostAsync($"/api/todos/{id}/unpin", null, Ct)).StatusCode;
 
     private async Task<Todo> Get(int id) => (await _api.GetFromJsonAsync<Todo>($"/api/todos/{id}", Ct))!;
 
