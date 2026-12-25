@@ -1,0 +1,77 @@
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.EntityFrameworkCore;
+
+namespace TodoApi;
+
+public record CreateTodo(string? Title);
+
+public record UpdateTodo(string? Title, bool Completed);
+
+public static class TodoEndpoints
+{
+    public const int MaxTitleLength = 200;
+
+    public static void MapTodos(this IEndpointRouteBuilder app)
+    {
+        var todos = app.MapGroup("/api/todos");
+
+        todos.MapGet("/", async (TodoDb db, bool archived = false) =>
+            await db.Todos.AsNoTracking()
+                .Where(t => (t.ArchivedAt != null) == archived)
+                .OrderBy(t => t.Id)
+                .ToListAsync());
+
+        todos.MapGet("/{id:int}", async Task<Results<Ok<Todo>, NotFound>> (int id, TodoDb db) =>
+            await db.Todos.FindAsync(id) is { } todo ? TypedResults.Ok(todo) : TypedResults.NotFound());
+
+        todos.MapPost("/", async Task<Results<Created<Todo>, ValidationProblem>> (CreateTodo input, TodoDb db) =>
+        {
+            if (!TryGetTitle(input.Title, out var title, out var problem)) return problem;
+
+            var todo = new Todo { Title = title, CreatedAt = DateTimeOffset.UtcNow };
+            db.Todos.Add(todo);
+            await db.SaveChangesAsync();
+            return TypedResults.Created($"/api/todos/{todo.Id}", todo);
+        });
+
+        todos.MapPut("/{id:int}", async Task<Results<Ok<Todo>, NotFound, ValidationProblem>> (int id, UpdateTodo input, TodoDb db) =>
+        {
+            if (!TryGetTitle(input.Title, out var title, out var problem)) return problem;
+            if (await db.Todos.FindAsync(id) is not { } todo) return TypedResults.NotFound();
+
+            todo.Title = title;
+            todo.CompletedAt = input.Completed ? todo.CompletedAt ?? DateTimeOffset.UtcNow : null;
+            if (!input.Completed) todo.ArchivedAt = null;
+            await db.SaveChangesAsync();
+            return TypedResults.Ok(todo);
+        });
+
+        // Used by the background service. Archiving something still open is a conflict: the user may
+        // have reopened the todo after the service listed it.
+        todos.MapPost("/{id:int}/archive", async Task<Results<NoContent, NotFound, Conflict>> (int id, TodoDb db) =>
+        {
+            if (await db.Todos.FindAsync(id) is not { } todo) return TypedResults.NotFound();
+            if (todo.CompletedAt is null) return TypedResults.Conflict();
+
+            todo.ArchivedAt ??= DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync();
+            return TypedResults.NoContent();
+        });
+
+        todos.MapDelete("/{id:int}", async Task<Results<NoContent, NotFound>> (int id, TodoDb db) =>
+            await db.Todos.Where(t => t.Id == id).ExecuteDeleteAsync() > 0
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound());
+    }
+
+    private static bool TryGetTitle(string? input, out string title, out ValidationProblem problem)
+    {
+        title = input?.Trim() ?? "";
+        var ok = title.Length is > 0 and <= MaxTitleLength;
+        problem = ok ? null! : TypedResults.ValidationProblem(new Dictionary<string, string[]>
+        {
+            ["title"] = [$"Title must be between 1 and {MaxTitleLength} characters."],
+        });
+        return ok;
+    }
+}
