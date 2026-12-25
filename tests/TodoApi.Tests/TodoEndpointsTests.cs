@@ -5,7 +5,9 @@ using Xunit;
 
 namespace TodoApi.Tests;
 
-// Tests share one database, so each works only with todos and people it created.
+// Tests share one database, so each works only with todos and people it created. The exception is the test that
+// deletes every todo. It must stay in this class, where tests run one after another, so that it cannot delete the
+// todos of a test that is still running.
 public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 {
     private readonly HttpClient _api = fixture.CreateClient();
@@ -464,6 +466,34 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 
         Assert.Equal(HttpStatusCode.NoContent, (await _api.DeleteAsync($"/api/todos/{todo.Id}", Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await _api.GetAsync($"/api/todos/{todo.Id}", Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Deleting_all_removes_every_todo_and_can_be_repeated()
+    {
+        var open = await Create();
+        var completed = await Update(await Create(), completed: true);
+        var pinned = await Create();
+        Assert.Equal(HttpStatusCode.NoContent, await Pin(pinned.Id));
+        var archived = await Update(await Create(), completed: true);
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(archived.Id));
+
+        var active = await List(archived: false);
+        Assert.All(new[] { open, completed, pinned }, todo => Assert.Contains(active, t => t.Id == todo.Id));
+        Assert.Contains(await List(archived: true), t => t.Id == archived.Id);
+
+        // The second time there is nothing left to delete.
+        for (var i = 0; i < 2; i++)
+        {
+            var response = await _api.DeleteAsync("/api/todos", Ct);
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            Assert.Empty(await response.Content.ReadAsByteArrayAsync(Ct));
+            Assert.Empty(await List(archived: false));
+            Assert.Empty(await List(archived: true));
+        }
+
+        var created = await Create("after clearing");
+        Assert.Equal(created.Id, Assert.Single(await List(archived: false)).Id);
     }
 
     [Fact]

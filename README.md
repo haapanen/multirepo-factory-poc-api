@@ -15,6 +15,7 @@ Todo CRUD API: ASP.NET Core minimal API, EF Core and Postgres. Normally started 
 | `POST /api/todos/{id}/assign` | Assign to a person, replacing any earlier one: `{ "personId": 1 }`. 400 if the person is missing or unknown. Can be repeated. |
 | `POST /api/todos/{id}/unassign` | Unassign. No body; can be repeated. |
 | `DELETE /api/todos/{id}` | Delete |
+| `DELETE /api/todos` | Permanently delete every todo, including pinned and archived ones. No body; always a 204, also when there are none. |
 | `GET /api/people` | List all people, ordered by id |
 | `POST /api/people` | Create: `{ "name": "..." }`, 1 to 100 characters after trimming. Two people may have the same name. |
 | `DELETE /api/people/{id}` | Delete a person. Their todos stay and become unassigned. |
