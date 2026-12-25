@@ -4,9 +4,10 @@ using Npgsql;
 
 namespace TodoApi;
 
-public record CreateTodo(string? Title, DateOnly? DueDate);
+// Title is deprecated: it is used only when Text is missing or null, until all callers send Text.
+public record CreateTodo(string? Text, string? Title, DateOnly? DueDate);
 
-public record UpdateTodo(string? Title, bool Completed);
+public record UpdateTodo(string? Text, string? Title, bool Completed);
 
 public record AssignTodo(int? PersonId);
 
@@ -29,9 +30,9 @@ public static class TodoEndpoints
 
         todos.MapPost("/", async Task<Results<Created<Todo>, ValidationProblem>> (CreateTodo input, TodoDb db) =>
         {
-            if (!TryGetTitle(input.Title, out var title, out var problem)) return problem;
+            if (!TryGetText(input.Text ?? input.Title, out var text, out var problem)) return problem;
 
-            var todo = new Todo { Title = title, CreatedAt = DateTimeOffset.UtcNow, DueDate = input.DueDate };
+            var todo = new Todo { Title = text, CreatedAt = DateTimeOffset.UtcNow, DueDate = input.DueDate };
             db.Todos.Add(todo);
             await db.SaveChangesAsync();
             return TypedResults.Created($"/api/todos/{todo.Id}", todo);
@@ -39,10 +40,10 @@ public static class TodoEndpoints
 
         todos.MapPut("/{id:int}", async Task<Results<Ok<Todo>, NotFound, ValidationProblem>> (int id, UpdateTodo input, TodoDb db) =>
         {
-            if (!TryGetTitle(input.Title, out var title, out var problem)) return problem;
+            if (!TryGetText(input.Text ?? input.Title, out var text, out var problem)) return problem;
             if (await db.Todos.FindAsync(id) is not { } todo) return TypedResults.NotFound();
 
-            todo.Title = title;
+            todo.Title = text;
             todo.CompletedAt = input.Completed ? todo.CompletedAt ?? DateTimeOffset.UtcNow : null;
             if (!input.Completed) todo.ArchivedAt = null;
             await db.SaveChangesAsync();
@@ -108,12 +109,13 @@ public static class TodoEndpoints
     private static ValidationProblem PersonProblem(string message) =>
         TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["personId"] = [message] });
 
-    private static bool TryGetTitle(string? input, out string title, out ValidationProblem problem)
+    private static bool TryGetText(string? input, out string text, out ValidationProblem problem)
     {
-        title = input?.Trim() ?? "";
-        var ok = title.Length is > 0 and <= MaxTitleLength;
+        text = input?.Trim() ?? "";
+        var ok = text.Length is > 0 and <= MaxTitleLength;
         problem = ok ? null! : TypedResults.ValidationProblem(new Dictionary<string, string[]>
         {
+            ["text"] = [$"Text must be between 1 and {MaxTitleLength} characters."],
             ["title"] = [$"Title must be between 1 and {MaxTitleLength} characters."],
         });
         return ok;

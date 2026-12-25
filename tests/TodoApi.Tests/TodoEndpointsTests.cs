@@ -23,6 +23,7 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 
         Assert.Equal(JsonValueKind.Number, json.GetProperty("id").ValueKind);
         Assert.Equal("contract", json.GetProperty("title").GetString());
+        Assert.Equal("contract", json.GetProperty("text").GetString());
         Assert.Equal(JsonValueKind.String, json.GetProperty("createdAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, json.GetProperty("completedAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, json.GetProperty("archivedAt").ValueKind);
@@ -121,6 +122,80 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
             Assert.Equal(HttpStatusCode.BadRequest, update.StatusCode);
         }
         Assert.Equal(200, (await Create(new string('x', 200))).Title.Length);
+    }
+
+    [Fact]
+    public async Task Every_returned_todo_has_equal_text_and_title()
+    {
+        var created = await Send(HttpMethod.Post, "/api/todos", """{"text":"first"}""");
+        AssertText("first", created);
+        var id = created.GetProperty("id").GetInt32();
+        AssertText("first", await _api.GetFromJsonAsync<JsonElement>($"/api/todos/{id}", Ct));
+
+        AssertText("second", await Send(HttpMethod.Put, $"/api/todos/{id}", """{"text":"second","completed":true}"""));
+        AssertText("second", await _api.GetFromJsonAsync<JsonElement>($"/api/todos/{id}", Ct));
+        AssertText("second", await Listed(id, archived: false));
+
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(id));
+        AssertText("second", await Listed(id, archived: true));
+    }
+
+    [Theory]
+    [InlineData("""{"text":"  buy milk  "}""")]
+    [InlineData("""{"title":"  buy milk  "}""")]
+    [InlineData("""{"text":null,"title":"  buy milk  "}""")]
+    [InlineData("""{"text":"buy milk","title":null}""")]
+    [InlineData("""{"text":"buy milk","title":"other"}""")]
+    [InlineData("""{"title":"other","text":"buy milk"}""")]
+    [InlineData("""{"text":"buy milk","title":"   "}""")]
+    public async Task Text_wins_and_title_is_used_only_when_text_is_missing_or_null(string body)
+    {
+        var todo = await Create();
+
+        AssertText("buy milk", await Send(HttpMethod.Post, "/api/todos", body));
+        AssertText("buy milk", await Send(HttpMethod.Put, $"/api/todos/{todo.Id}", body));
+        AssertText("buy milk", await _api.GetFromJsonAsync<JsonElement>($"/api/todos/{todo.Id}", Ct));
+    }
+
+    [Fact]
+    public async Task A_too_long_title_is_ignored_when_there_is_a_text()
+    {
+        var todo = await Create();
+        var body = JsonSerializer.Serialize(new { text = "buy milk", title = new string('x', 201) });
+
+        AssertText("buy milk", await Send(HttpMethod.Post, "/api/todos", body));
+        AssertText("buy milk", await Send(HttpMethod.Put, $"/api/todos/{todo.Id}", body));
+    }
+
+    [Fact]
+    public async Task Text_must_be_between_1_and_200_characters()
+    {
+        var todo = await Create();
+        var tooLong = new string('x', 201);
+        string[] bodies =
+        [
+            "{}",
+            """{"text":null}""",
+            """{"text":null,"title":null}""",
+            """{"text":""}""",
+            """{"text":"   "}""",
+            JsonSerializer.Serialize(new { text = tooLong }),
+            """{"text":"","title":"valid"}""",
+            """{"text":"   ","title":"valid"}""",
+            JsonSerializer.Serialize(new { text = tooLong, title = "valid" }),
+            """{"title":"   "}""",
+        ];
+        foreach (var body in bodies)
+        {
+            await AssertInvalid(await SendRaw(HttpMethod.Post, "/api/todos", body));
+            await AssertInvalid(await SendRaw(HttpMethod.Put, $"/api/todos/{todo.Id}", body));
+        }
+        Assert.Equal(todo.Title, (await Get(todo.Id)).Title);
+
+        var longest = new string('x', 200);
+        var valid = JsonSerializer.Serialize(new { text = longest });
+        AssertText(longest, await Send(HttpMethod.Post, "/api/todos", valid));
+        AssertText(longest, await Send(HttpMethod.Put, $"/api/todos/{todo.Id}", valid));
     }
 
     [Fact]
@@ -406,6 +481,43 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         Assert.Equal(HttpStatusCode.NotFound, await DeletePerson(int.MaxValue));
         var update = await _api.PutAsJsonAsync(url, new { title = "x", completed = false }, Ct);
         Assert.Equal(HttpStatusCode.NotFound, update.StatusCode);
+    }
+
+    private static void AssertText(string expected, JsonElement todo)
+    {
+        Assert.Equal(expected, todo.GetProperty("text").GetString());
+        Assert.Equal(expected, todo.GetProperty("title").GetString());
+    }
+
+    private static async Task AssertInvalid(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        var errors = problem.GetProperty("errors").Deserialize<Dictionary<string, string[]>>()!;
+        Assert.Equal(2, errors.Count);
+        Assert.Equal(["Text must be between 1 and 200 characters."], errors["text"]);
+        Assert.Equal(["Title must be between 1 and 200 characters."], errors["title"]);
+    }
+
+    // Takes the body as JSON text, so that a test controls exactly which fields are present.
+    private async Task<HttpResponseMessage> SendRaw(HttpMethod method, string url, string body) =>
+        await _api.SendAsync(new HttpRequestMessage(method, url)
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        }, Ct);
+
+    private async Task<JsonElement> Send(HttpMethod method, string url, string body)
+    {
+        var response = await SendRaw(method, url, body);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+    }
+
+    private async Task<JsonElement> Listed(int id, bool archived)
+    {
+        var list = await _api.GetFromJsonAsync<JsonElement>($"/api/todos?archived={(archived ? "true" : "false")}", Ct);
+        return list.EnumerateArray().Single(t => t.GetProperty("id").GetInt32() == id);
     }
 
     private async Task<Todo> Create(string title = "test") =>

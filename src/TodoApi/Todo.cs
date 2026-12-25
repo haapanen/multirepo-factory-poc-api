@@ -6,6 +6,8 @@ public class Todo
 {
     public int Id { get; set; }
     public required string Title { get; set; }
+    // The API's new name for the title. It has no setter, so EF Core does not store it; the column stays "Title".
+    public string Text => Title;
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? ArchivedAt { get; set; }
