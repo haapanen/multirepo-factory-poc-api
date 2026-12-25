@@ -73,6 +73,13 @@ public static class TodoEndpoints
                 ? TypedResults.NoContent()
                 : TypedResults.NotFound());
 
+        // Deletes every todo, including pinned and archived ones.
+        todos.MapDelete("/", async Task<NoContent> (TodoDb db) =>
+        {
+            await db.Todos.ExecuteDeleteAsync();
+            return TypedResults.NoContent();
+        });
+
         todos.MapDelete("/{id:int}", async Task<Results<NoContent, NotFound>> (int id, TodoDb db) =>
             await db.Todos.Where(t => t.Id == id).ExecuteDeleteAsync() > 0
                 ? TypedResults.NoContent()

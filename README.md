@@ -13,6 +13,7 @@ Todo CRUD API: ASP.NET Core minimal API, EF Core and Postgres. Normally started 
 | `POST /api/todos/{id}/pin` | Pin a todo, so that it is never archived. Also unarchives. No body; can be repeated. |
 | `POST /api/todos/{id}/unpin` | Unpin a todo. No body; can be repeated. |
 | `DELETE /api/todos/{id}` | Delete |
+| `DELETE /api/todos` | Permanently delete every todo, including pinned and archived ones. No body; always a 204, also when there are none. |
 
 Every returned todo has a `dueDate`: a `YYYY-MM-DD` string, or null when there is none.
 It also has `pinned`: true or false, never null. New todos are not pinned.
