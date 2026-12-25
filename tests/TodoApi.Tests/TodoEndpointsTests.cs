@@ -5,7 +5,7 @@ using Xunit;
 
 namespace TodoApi.Tests;
 
-// Tests share one database, so each works only with todos it created.
+// Tests share one database, so each works only with todos and people it created.
 public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 {
     private readonly HttpClient _api = fixture.CreateClient();
@@ -29,6 +29,17 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         Assert.Equal(JsonValueKind.Null, json.GetProperty("archivedAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, json.GetProperty("dueDate").ValueKind);
         Assert.Equal(JsonValueKind.False, json.GetProperty("pinned").ValueKind);
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("assigneeId").ValueKind);
+    }
+
+    [Fact]
+    public async Task Person_keeps_the_fields_other_services_use()
+    {
+        var response = await _api.PostAsJsonAsync("/api/people", new { name = "contract" }, Ct);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+
+        Assert.Equal(JsonValueKind.Number, json.GetProperty("id").ValueKind);
+        Assert.Equal("contract", json.GetProperty("name").GetString());
     }
 
     [Fact]
@@ -314,6 +325,139 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Creating_a_person_trims_the_name_and_lists_the_person()
+    {
+        var response = await _api.PostAsJsonAsync("/api/people", new { name = "  Ada  " }, Ct);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal("/api/people", response.Headers.Location?.ToString());
+        var person = (await response.Content.ReadFromJsonAsync<Person>(Ct))!;
+        var namesake = await CreatePerson("Ada");
+
+        Assert.Equal("Ada", person.Name);
+        Assert.NotEqual(person.Id, namesake.Id);
+        var people = await ListPeople();
+        Assert.Equal("Ada", people.Single(p => p.Id == person.Id).Name);
+        Assert.Equal("Ada", people.Single(p => p.Id == namesake.Id).Name);
+        Assert.Equal(people.Select(p => p.Id).Order(), people.Select(p => p.Id));
+    }
+
+    [Fact]
+    public async Task Name_must_be_between_1_and_100_characters()
+    {
+        await AssertProblem("name", await _api.PostAsJsonAsync("/api/people", new { }, Ct));
+        foreach (var name in new[] { null, "", "   ", new string('x', 101) })
+            await AssertProblem("name", await _api.PostAsJsonAsync("/api/people", new { name }, Ct));
+
+        Assert.Equal(100, (await CreatePerson(new string('x', 100))).Name.Length);
+    }
+
+    [Fact]
+    public async Task Assigning_and_unassigning_show_in_get_and_list_and_can_be_repeated()
+    {
+        var todo = await Create();
+        var first = (await CreatePerson()).Id;
+        var second = (await CreatePerson()).Id;
+
+        foreach (var assignee in new int?[] { null, first, first, second, null, null })
+        {
+            Assert.Equal(HttpStatusCode.NoContent, assignee is { } id ? await Assign(todo.Id, id) : await Unassign(todo.Id));
+            Assert.Equal(assignee, (await Get(todo.Id)).AssigneeId);
+            Assert.Equal(assignee, (await List(archived: false)).Single(t => t.Id == todo.Id).AssigneeId);
+        }
+    }
+
+    [Fact]
+    public async Task Assigning_and_unassigning_an_archived_todo_change_only_the_assignee()
+    {
+        var todo = await Update(await Create(), completed: true);
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(todo.Id));
+        var before = await Get(todo.Id);
+        var person = await CreatePerson();
+
+        foreach (var assignee in new int?[] { person.Id, null })
+        {
+            Assert.Equal(HttpStatusCode.NoContent, assignee is { } id ? await Assign(todo.Id, id) : await Unassign(todo.Id));
+            var after = (await List(archived: true)).Single(t => t.Id == todo.Id);
+            Assert.Equal(assignee, after.AssigneeId);
+            Assert.Equal(before.Title, after.Title);
+            Assert.Equal(before.CompletedAt, after.CompletedAt);
+            Assert.Equal(before.ArchivedAt, after.ArchivedAt);
+        }
+    }
+
+    [Fact]
+    public async Task Assigning_to_a_missing_or_unknown_person_is_rejected_and_keeps_the_assignee()
+    {
+        var todo = await Create();
+        var person = await CreatePerson();
+        Assert.Equal(HttpStatusCode.NoContent, await Assign(todo.Id, person.Id));
+
+        var url = $"/api/todos/{todo.Id}/assign";
+        await AssertProblem("personId", await _api.PostAsJsonAsync(url, new { }, Ct));
+        await AssertProblem("personId", await _api.PostAsJsonAsync(url, new { personId = (int?)null }, Ct));
+        await AssertProblem("personId", await _api.PostAsJsonAsync(url, new { personId = int.MaxValue }, Ct));
+
+        Assert.Equal(person.Id, (await Get(todo.Id)).AssigneeId);
+    }
+
+    [Fact]
+    public async Task Completing_archiving_reopening_and_pinning_keep_the_assignee()
+    {
+        var todo = await Create();
+        var person = await CreatePerson();
+        Assert.Equal(HttpStatusCode.NoContent, await Assign(todo.Id, person.Id));
+
+        Assert.Equal(person.Id, (await Update(todo, completed: true)).AssigneeId);
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(todo.Id));
+        Assert.Equal(person.Id, (await Get(todo.Id)).AssigneeId);
+        Assert.Equal(person.Id, (await Update(todo, completed: false)).AssigneeId);
+        Assert.Equal(HttpStatusCode.NoContent, await Pin(todo.Id));
+        Assert.Equal(person.Id, (await Get(todo.Id)).AssigneeId);
+        Assert.Equal(HttpStatusCode.NoContent, await Unpin(todo.Id));
+        Assert.Equal(person.Id, (await Get(todo.Id)).AssigneeId);
+    }
+
+    [Fact]
+    public async Task Deleting_a_person_keeps_their_todos_and_unassigns_them()
+    {
+        var active = await Create();
+        var archived = await Update(await Create(), completed: true);
+        var other = await Create();
+        var person = await CreatePerson();
+        var otherPerson = await CreatePerson();
+        Assert.Equal(HttpStatusCode.NoContent, await Archive(archived.Id));
+        Assert.Equal(HttpStatusCode.NoContent, await Assign(active.Id, person.Id));
+        Assert.Equal(HttpStatusCode.NoContent, await Assign(archived.Id, person.Id));
+        Assert.Equal(HttpStatusCode.NoContent, await Assign(other.Id, otherPerson.Id));
+
+        Assert.Equal(HttpStatusCode.NoContent, await DeletePerson(person.Id));
+
+        Assert.DoesNotContain(await ListPeople(), p => p.Id == person.Id);
+        Assert.Null((await Get(active.Id)).AssigneeId);
+        Assert.Null((await List(archived: true)).Single(t => t.Id == archived.Id).AssigneeId);
+        Assert.Equal(otherPerson.Id, (await Get(other.Id)).AssigneeId);
+        Assert.Equal(HttpStatusCode.NotFound, await DeletePerson(person.Id));
+    }
+
+    [Fact]
+    public async Task Assigning_to_a_person_deleted_at_the_same_time_leaves_the_todo_unassigned()
+    {
+        for (var i = 0; i < 20; i++)
+        {
+            var todo = await Create();
+            var person = await CreatePerson();
+
+            var assign = Assign(todo.Id, person.Id);
+            var delete = DeletePerson(person.Id);
+
+            // Either may win, but the todo never keeps a person who is gone.
+            Assert.Contains(await assign, new[] { HttpStatusCode.NoContent, HttpStatusCode.BadRequest });
+            Assert.Equal(HttpStatusCode.NoContent, await delete);
+            Assert.Null((await Get(todo.Id)).AssigneeId);
+        }
+    }
+
+    [Fact]
     public async Task Delete_removes_the_todo()
     {
         var todo = await Create();
@@ -331,6 +475,10 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         Assert.Equal(HttpStatusCode.NotFound, await Archive(int.MaxValue));
         Assert.Equal(HttpStatusCode.NotFound, await Pin(int.MaxValue));
         Assert.Equal(HttpStatusCode.NotFound, await Unpin(int.MaxValue));
+        Assert.Equal(HttpStatusCode.NotFound, await Assign(int.MaxValue, (await CreatePerson()).Id));
+        Assert.Equal(HttpStatusCode.NotFound, await Assign(int.MaxValue, int.MaxValue));
+        Assert.Equal(HttpStatusCode.NotFound, await Unassign(int.MaxValue));
+        Assert.Equal(HttpStatusCode.NotFound, await DeletePerson(int.MaxValue));
         var update = await _api.PutAsJsonAsync(url, new { title = "x", completed = false }, Ct);
         Assert.Equal(HttpStatusCode.NotFound, update.StatusCode);
     }
@@ -386,6 +534,31 @@ public class TodoEndpointsTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 
     private async Task<HttpStatusCode> Unpin(int id) =>
         (await _api.PostAsync($"/api/todos/{id}/unpin", null, Ct)).StatusCode;
+
+    private async Task<HttpStatusCode> Assign(int id, int personId) =>
+        (await _api.PostAsJsonAsync($"/api/todos/{id}/assign", new { personId }, Ct)).StatusCode;
+
+    private async Task<HttpStatusCode> Unassign(int id) =>
+        (await _api.PostAsync($"/api/todos/{id}/unassign", null, Ct)).StatusCode;
+
+    private async Task<Person> CreatePerson(string name = "test")
+    {
+        var response = await _api.PostAsJsonAsync("/api/people", new { name }, Ct);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<Person>(Ct))!;
+    }
+
+    private async Task<HttpStatusCode> DeletePerson(int id) =>
+        (await _api.DeleteAsync($"/api/people/{id}", Ct)).StatusCode;
+
+    private async Task<Person[]> ListPeople() => (await _api.GetFromJsonAsync<Person[]>("/api/people", Ct))!;
+
+    private static async Task AssertProblem(string key, HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        Assert.Equal(key, Assert.Single(problem.GetProperty("errors").EnumerateObject()).Name);
+    }
 
     private async Task<Todo> Get(int id) => (await _api.GetFromJsonAsync<Todo>($"/api/todos/{id}", Ct))!;
 
