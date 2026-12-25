@@ -18,3 +18,5 @@ Migrations are applied at startup. To add one after changing the model:
 dotnet tool restore
 ConnectionStrings__todos="Host=unused" dotnet ef migrations add <Name> --project src/TodoApi
 ```
+
+Run the tests with `./check`. It needs Docker, for a throwaway Postgres.
