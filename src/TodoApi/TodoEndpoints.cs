@@ -1,11 +1,15 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace TodoApi;
 
-public record CreateTodo(string? Title, DateOnly? DueDate);
+// Title is deprecated: it is used only when Text is missing or null, until all callers send Text.
+public record CreateTodo(string? Text, string? Title, DateOnly? DueDate);
 
-public record UpdateTodo(string? Title, bool Completed);
+public record UpdateTodo(string? Text, string? Title, bool Completed);
+
+public record AssignTodo(int? PersonId);
 
 public static class TodoEndpoints
 {
@@ -26,9 +30,9 @@ public static class TodoEndpoints
 
         todos.MapPost("/", async Task<Results<Created<Todo>, ValidationProblem>> (CreateTodo input, TodoDb db) =>
         {
-            if (!TryGetTitle(input.Title, out var title, out var problem)) return problem;
+            if (!TryGetText(input.Text ?? input.Title, out var text, out var problem)) return problem;
 
-            var todo = new Todo { Title = title, CreatedAt = DateTimeOffset.UtcNow, DueDate = input.DueDate };
+            var todo = new Todo { Title = text, CreatedAt = DateTimeOffset.UtcNow, DueDate = input.DueDate };
             db.Todos.Add(todo);
             await db.SaveChangesAsync();
             return TypedResults.Created($"/api/todos/{todo.Id}", todo);
@@ -36,10 +40,10 @@ public static class TodoEndpoints
 
         todos.MapPut("/{id:int}", async Task<Results<Ok<Todo>, NotFound, ValidationProblem>> (int id, UpdateTodo input, TodoDb db) =>
         {
-            if (!TryGetTitle(input.Title, out var title, out var problem)) return problem;
+            if (!TryGetText(input.Text ?? input.Title, out var text, out var problem)) return problem;
             if (await db.Todos.FindAsync(id) is not { } todo) return TypedResults.NotFound();
 
-            todo.Title = title;
+            todo.Title = text;
             todo.CompletedAt = input.Completed ? todo.CompletedAt ?? DateTimeOffset.UtcNow : null;
             if (!input.Completed) todo.ArchivedAt = null;
             await db.SaveChangesAsync();
@@ -73,6 +77,29 @@ public static class TodoEndpoints
                 ? TypedResults.NoContent()
                 : TypedResults.NotFound());
 
+        // The foreign key checks the person, so that one deleted at the same moment is also a 400. An unknown
+        // todo updates no row and so never reaches that check: it is a 404 whoever the person is.
+        todos.MapPost("/{id:int}/assign", async Task<Results<NoContent, NotFound, ValidationProblem>> (int id, AssignTodo input, TodoDb db) =>
+        {
+            if (input.PersonId is not { } personId) return PersonProblem("A person is required.");
+            try
+            {
+                return await db.Todos.Where(t => t.Id == id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.AssigneeId, personId)) > 0
+                    ? TypedResults.NoContent()
+                    : TypedResults.NotFound();
+            }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+            {
+                return PersonProblem("There is no such person.");
+            }
+        });
+
+        todos.MapPost("/{id:int}/unassign", async Task<Results<NoContent, NotFound>> (int id, TodoDb db) =>
+            await db.Todos.Where(t => t.Id == id).ExecuteUpdateAsync(s => s.SetProperty(t => t.AssigneeId, (int?)null)) > 0
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound());
+
         // Deletes every todo, including pinned and archived ones.
         todos.MapDelete("/", async Task<NoContent> (TodoDb db) =>
         {
@@ -86,12 +113,16 @@ public static class TodoEndpoints
                 : TypedResults.NotFound());
     }
 
-    private static bool TryGetTitle(string? input, out string title, out ValidationProblem problem)
+    private static ValidationProblem PersonProblem(string message) =>
+        TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["personId"] = [message] });
+
+    private static bool TryGetText(string? input, out string text, out ValidationProblem problem)
     {
-        title = input?.Trim() ?? "";
-        var ok = title.Length is > 0 and <= MaxTitleLength;
+        text = input?.Trim() ?? "";
+        var ok = text.Length is > 0 and <= MaxTitleLength;
         problem = ok ? null! : TypedResults.ValidationProblem(new Dictionary<string, string[]>
         {
+            ["text"] = [$"Text must be between 1 and {MaxTitleLength} characters."],
             ["title"] = [$"Title must be between 1 and {MaxTitleLength} characters."],
         });
         return ok;
